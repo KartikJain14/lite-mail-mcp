@@ -1,0 +1,7 @@
+/data/
+/.gocache/
+/.gomodcache/
+/.git-local/
+/.env
+/lite-mail-mcp
+/lite-mail-mcp.exe

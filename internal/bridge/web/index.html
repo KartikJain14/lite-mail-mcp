@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf-token" content="{{.CSRF}}">
+<meta name="color-scheme" content="light dark">
+<title>Lite Mail MCP</title>
+<script src="/assets/theme.js"></script>
+<link rel="stylesheet" href="/assets/app.css">
+<script src="/assets/app.js" defer></script>
+</head>
+<body data-mode="{{.Mode}}">
+<a class="skip" href="#main">Skip to content</a>
+{{if eq .Mode "dashboard"}}
+<div class="shell">
+  <aside class="sidebar">
+    <a class="brand" href="#overview"><i class="brand-icon" aria-hidden="true"></i>Lite Mail <small>MCP</small></a>
+    <nav aria-label="Workspace">
+      <a href="#overview" data-nav="overview"><span aria-hidden="true">◫</span>Overview</a>
+      <a href="#smtp" data-nav="smtp"><span aria-hidden="true">✉</span>SMTP settings</a>
+      <a href="#connections" data-nav="connections"><span aria-hidden="true">⊞</span>Connections</a>
+      <a href="#activity" data-nav="activity"><span aria-hidden="true">◷</span>Sending activity</a>
+      <a href="#settings" data-nav="settings"><span aria-hidden="true">⚙</span>Instance settings</a>
+    </nav>
+    <div class="sidebar-footer">
+      <button class="quiet" type="button" data-theme><span aria-hidden="true">◐</span>Appearance</button>
+      <button class="quiet" type="button" id="logout"><span aria-hidden="true">↪</span>Sign out</button>
+    </div>
+  </aside>
+  <main id="main">
+    <header class="topbar"><span>Workspace <span aria-hidden="true">/</span> <strong id="breadcrumb">Overview</strong></span><span class="live"><i></i> Self-hosted</span></header>
+    <div class="workspace">
+      <p class="notice" role="status" id="dashboard-notice" hidden></p>
+      <section id="overview" data-view>
+        <div class="page-heading"><h1>Overview</h1><p>Manage how your AI clients connect and send email.</p></div>
+        <article class="endpoint">
+          <div class="endpoint-content">
+            <h2>Connect a client</h2><p>Add this Streamable HTTP endpoint to an MCP client and authorize it to send email.</p>
+            <div class="copy-control"><input aria-label="MCP endpoint" value="{{.Endpoint}}" readonly><button class="button primary" type="button" data-copy>Copy URL</button></div>
+            <span class="copy-status" role="status"></span>
+          </div>
+          <div class="endpoint-art" aria-hidden="true"><i class="orbit"></i><i class="envelope"></i><b>✦</b></div>
+        </article>
+        <div class="stats">
+          <article class="card stat"><span>SMTP configuration</span><strong id="smtp-stat">—</strong><a href="#smtp">SMTP settings →</a></article>
+          <article class="card stat"><span>Connected clients</span><strong id="connections-stat">—</strong><a href="#connections">Manage connections →</a></article>
+          <article class="card stat"><span>Recent acceptances</span><strong id="acceptance-stat">—</strong><a href="#activity">Sending activity →</a></article>
+        </div>
+        <article class="card"><div class="card-heading"><div><h2>Recent activity</h2><p>SMTP results for the latest send attempts.</p></div><a class="button secondary" href="#activity">View activity</a></div><div id="recent-activity"></div></article>
+      </section>
+      <section id="smtp" data-view hidden>
+        <div class="page-heading"><h1>SMTP settings</h1><p>Configure the provider and sender identity used by connected clients.</p></div>
+        <article class="card form-card"><h2>SMTP connection</h2><p>A connection test checks your settings without sending an email.</p>{{template "smtp-form" .}}</article>
+      </section>
+      <section id="connections" data-view hidden>
+        <div class="page-heading"><h1>Connections</h1><p>Review OAuth access and revoke connections you no longer use.</p></div>
+        <article class="card"><div class="card-heading"><div><h2>Authorized clients</h2><p>Connected clients can send using your configured sender.</p></div><a class="button secondary" href="#overview">Get MCP URL</a></div><div id="connection-list"></div></article>
+      </section>
+      <section id="activity" data-view hidden>
+        <div class="page-heading"><h1>Sending activity</h1><p>Inspect SMTP acceptances, rejected recipients and delivery errors.</p></div>
+        <article class="card"><div class="card-heading">
+          <div><h2>Send history</h2><p>Up to 500 results from the last 30 days.</p></div>
+          <div class="actions"><label class="sr-only" for="activity-filter">Filter results</label><select id="activity-filter"><option value="all">All results</option><option value="issues">Issues only</option><option value="accepted">Accepted</option></select><button class="button secondary" type="button" id="refresh">Refresh</button></div>
+        </div><div id="full-activity"></div></article>
+      </section>
+      <section id="settings" data-view hidden>
+        <div class="page-heading"><h1>Instance settings</h1><p>Set sending limits and manage administrator access.</p></div>
+        <article class="card form-card">
+          <h2>Sending limits</h2><p>Limits apply across connections. Base64 adds roughly one third to file size.</p>
+          <form id="limits-form" class="stack"><div class="fields">
+            <label>Attempts per minute<input name="rate" type="number" min="1" max="1000" required></label>
+            <label>Concurrent SMTP connections<input name="concurrency" type="number" min="1" max="16" required></label>
+            <label>Request limit (MiB)<input name="request_mib" type="number" min="2" max="32" required></label>
+            <label>Attachments per message (MiB)<input name="attachment_mib" type="number" min="1" max="24" required></label>
+            <label>Messages per batch<input name="batch" type="number" min="1" max="100" required></label>
+          </div><div><button class="button primary">Save limits</button></div><p class="notice" role="status" hidden></p></form>
+        </article>
+        <article class="card form-card">
+          <h2>Admin password</h2><p>Changing this password signs out other dashboard sessions.</p>
+          <form id="password-form" class="stack"><div class="fields">
+            <label>Current password<input name="current" type="password" autocomplete="current-password" required></label>
+            <label>New password<input name="new" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>
+          </div><div><button class="button primary">Update password</button></div><p class="notice" role="status" hidden></p></form>
+        </article>
+      </section>
+    </div>
+  </main>
+</div>
+{{else}}
+<div class="auth-shell">
+  <header class="auth-top"><a class="brand" href="/"><i class="brand-icon" aria-hidden="true"></i>Lite Mail <small>MCP</small></a><button class="button secondary" type="button" data-theme>◐ Appearance</button></header>
+  <main id="main" class="auth-main{{if eq .Mode "setup"}} wide{{end}}">
+    {{if eq .Mode "setup"}}
+    <div class="page-heading"><h1>Set up Lite Mail</h1><p>{{if .Consent}}Configure SMTP before authorizing {{.Consent.Name}}.{{else}}Connect your SMTP provider to start sending from MCP clients.{{end}}</p></div>
+    <article class="card form-card">{{template "smtp-form" .}}</article>
+    {{else if eq .Mode "login"}}
+    <div class="page-heading"><h1>Sign in</h1><p>{{if .Consent}}Sign in to review access for {{.Consent.Name}}.{{else}}Use your admin password to open the workspace.{{end}}</p></div>
+    <article class="card form-card"><form id="login-form" class="stack">
+      <label>Admin password<input name="password" type="password" autocomplete="current-password" required autofocus></label>
+      <button class="button primary">Sign in</button><p class="notice" role="status" hidden></p>
+    </form></article>
+    {{else}}
+    <div class="page-heading"><h1>Authorize connection</h1><p>Review the permission requested by this client.</p></div>
+    <article class="card form-card">
+      <h2>{{.Consent.Name}}</h2><p>Returns to <strong class="break">{{.RedirectHost}}</strong></p>
+      <div class="permission"><strong>Send email</strong><span>This client can send individual emails and batches through your configured SMTP sender.</span></div>
+      <form method="post" action="/oauth/authorize" class="actions">
+        <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="transaction" value="{{.Transaction}}">
+        <button class="button secondary" name="decision" value="deny">Decline</button><button class="button primary" name="decision" value="allow">Authorize client</button>
+      </form>
+    </article>
+    {{end}}
+  </main>
+</div>
+{{end}}
+<noscript><p class="noscript">Enable JavaScript to use the Lite Mail administration interface.</p></noscript>
+</body>
+</html>
+
+{{define "smtp-form"}}
+<form id="smtp-form" class="stack">
+  {{if eq .Mode "setup"}}
+  <fieldset><legend>Administrator access</legend><div class="fields">
+    <label>Setup key<input name="setup_key" type="password" autocomplete="off" required><small>Run <code>docker compose exec mail lite-mail-mcp setup-key</code> on the host.</small></label>
+    <label>New admin password<input name="admin_password" type="password" autocomplete="new-password" minlength="12" maxlength="256" required><small>Use at least 12 characters.</small></label>
+  </div></fieldset>
+  {{end}}
+  <fieldset><legend>Server</legend><div class="fields server-fields">
+    <label>SMTP hostname<input name="host" placeholder="smtp.example.com" maxlength="253" spellcheck="false" required></label>
+    <label>Port<input name="port" type="number" value="587" min="1" max="65535" required></label>
+  </div><div class="fields">
+    <label>Encryption<select name="encryption"><option value="starttls">STARTTLS</option><option value="tls">Implicit TLS</option><option value="none">None (trusted relay)</option></select></label>
+    <p class="field-note">TLS verifies the SMTP server certificate.</p>
+  </div></fieldset>
+  <fieldset><legend>SMTP authentication</legend><div class="fields">
+    <label>Username<input name="username" autocomplete="off" maxlength="512"></label>
+    <label>Password<input name="password" type="password" autocomplete="new-password" maxlength="2048"></label>
+  </div><small>{{if eq .Mode "setup"}}Leave both blank for an unauthenticated relay.{{else}}A blank password keeps the stored password when the connection settings and username match.{{end}}</small></fieldset>
+  <fieldset><legend>Sender identity</legend><div class="fields">
+    <label>Sender address<input name="from" placeholder="mail@example.com" maxlength="254" spellcheck="false" required></label>
+    <label>Sender name<input name="name" maxlength="160" placeholder="Display name"></label>
+  </div></fieldset>
+  <div class="actions"><button class="button secondary" type="button" id="test-smtp">Test connection</button><button class="button primary" id="save-smtp" disabled>{{if eq .Mode "setup"}}Save and continue{{else}}Save SMTP settings{{end}}</button></div>
+  <p class="notice" role="status" hidden></p>
+</form>
+{{end}}

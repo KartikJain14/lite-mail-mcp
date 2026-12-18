@@ -1,0 +1,188 @@
+# Lite Mail MCP
+
+**Send email from any compatible MCP client through your own SMTP provider.**
+
+Lite Mail MCP is a self-hosted email bridge for AI agents. Deploy one container behind HTTPS, configure SMTP in the dashboard, and connect an MCP client with OAuth. The server runs as a single Go binary with an embedded vanilla web interface and a local data volume.
+
+[Quick start](#quick-start) · [Connect a client](#connect-a-client) · [Email tools](#email-tools) · [Operations](#operations) · [Development](#development)
+
+| | |
+| --- | --- |
+| **Send** | Individual emails and personalized batches, with To, CC, BCC, Reply-To and attachments |
+| **Connect** | Streamable HTTP, OAuth discovery, S256 PKCE, client metadata documents and dynamic client registration |
+| **Manage** | SMTP testing, connection revocation, sending limits and a dark-mode dashboard |
+| **Deploy** | One container, one volume, and any standard HTTPS reverse proxy |
+
+![Lite Mail dashboard showing the MCP endpoint, SMTP status, connections, and sending activity](docs/dashboard.png)
+
+## Quick start
+
+You need Docker Compose and an SMTP account or relay you can reach from the host. For a remote client, use a stable HTTPS origin that the client can reach.
+
+```sh
+git clone https://github.com/KartikJain14/lite-mail-mcp.git
+cd lite-mail-mcp
+cp .env.example .env
+```
+
+Set `PUBLIC_URL=https://mail.example.com` in `.env`, and route that hostname to the app using your HTTPS reverse proxy. For loopback testing, leave `PUBLIC_URL=http://localhost:8080`.
+
+```sh
+docker compose up -d --build
+docker compose exec mail lite-mail-mcp setup-key
+```
+
+1. In your MCP client, add `https://mail.example.com/mcp` and start OAuth. You can also open the dashboard at `https://mail.example.com/` and set up SMTP first.
+2. On the setup page, enter the host-generated setup key and choose an admin password.
+3. Enter your SMTP hostname, port, username, password, sender address, sender name, and encryption mode. Select **Test connection**, then **Save and continue**.
+4. Review the client's sending permission and select **Authorize client**. Later connections reuse the saved SMTP settings.
+
+The connection test opens an SMTP session, verifies TLS and authentication as configured, checks `MAIL FROM`, and resets the transaction. It sends no message.
+
+### HTTPS reverse proxy
+
+Compose publishes the app on `127.0.0.1:8080`. If Caddy already runs on the same host, this is enough to route a dedicated hostname.
+
+```caddyfile
+mail.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+With Nginx, Traefik, a NAS proxy, or a managed ingress, route the entire origin to the app and preserve the public `Host` header, including any non-default port. Forward `Authorization`, permit uploads up to the configured MCP request limit, and allow at least 110 seconds for tool responses. Keep the upstream HTTP port private. For an ingress on a shared Docker network, route to `mail:8080` and omit the host port mapping if direct host access is unnecessary.
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `PUBLIC_URL` | `http://localhost:8080` | Canonical public origin for OAuth and the dashboard. HTTPS is required outside loopback. |
+| `HOST_PORT` | `8080` | Loopback port published by Compose. |
+| `DATA_DIR` | `/data` in Docker, `data` for the binary | Persistent storage directory. |
+| `LISTEN_ADDR` | `0.0.0.0:8080` in Docker, `127.0.0.1:8080` for the binary | Internal HTTP listen address. |
+
+On another Docker-compatible platform, build the supplied Dockerfile, mount a writable persistent volume at `/data`, and set `PUBLIC_URL`. The image runs as UID and GID 65532. If using a bind mount, give that user write access to the mount.
+
+## Connect a client
+
+### ChatGPT
+
+Add a custom MCP server in [ChatGPT Plugins](https://chatgpt.com/plugins), enter the full HTTPS URL ending in `/mcp`, and select OAuth. Complete the browser authorization and enable the tools for your conversation. Your account or workspace may need permission to connect custom MCP servers. See the official [ChatGPT connection guide](https://developers.openai.com/plugins/deploy/connect-chatgpt) and [OAuth guide](https://developers.openai.com/plugins/build/auth).
+
+### Other MCP clients
+
+Use the same URL with the client's **Streamable HTTP** transport and OAuth discovery. If the client requires manual registration, POST to the registration endpoint listed in authorization metadata. Supply the exact redirect URI provided by your client.
+
+```sh
+curl -sS 'https://mail.example.com/oauth/register' \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "client_name": "My MCP client",
+    "redirect_uris": ["http://127.0.0.1:3334/callback"],
+    "grant_types": ["authorization_code", "refresh_token"],
+    "token_endpoint_auth_method": "none"
+  }'
+```
+
+The server implements stateless MCP `2026-07-28` and initialization-based Streamable HTTP for `2025-11-25`, `2025-06-18`, and `2025-03-26`. Clients can discover the protected resource at `/.well-known/oauth-protected-resource/mcp` and the authorization server at `/.well-known/oauth-authorization-server`. Client identification supports public Client ID Metadata Documents and Dynamic Client Registration with public or client-secret authentication. Use S256 PKCE, the discovered `/mcp` resource, and the `email:send` scope.
+
+Authorization grants the client direct sending access. Individual sends and batches execute without another server-side consent step. A client can independently ask for confirmation.
+
+## Email tools
+
+### `send_email`
+
+```json
+{
+  "to": ["Mina <mina@example.net>"],
+  "cc": ["team@example.net"],
+  "bcc": ["archive@example.net"],
+  "reply_to": "support@example.com",
+  "subject": "Your July receipt",
+  "text": "Hi Mina, your receipt is attached.",
+  "html": "<p>Hi Mina, your receipt is attached.</p>",
+  "attachments": [
+    {
+      "filename": "receipt.txt",
+      "mime_type": "text/plain",
+      "content_base64": "UmVjZWlwdCAjMTIzCg=="
+    }
+  ],
+  "idempotency_key": "receipt-123"
+}
+```
+
+Provide a subject, at least one recipient across To, CC and BCC, and a text or HTML body. Supplying both body types creates a multipart alternative. Attachments are passed as standard base64 and mixed with the message body. Mailbox display names, bodies, subjects and filenames support Unicode. Internationalized mailbox addresses require your SMTP server to advertise `SMTPUTF8`.
+
+### `send_batch_emails`
+
+Pass an array of independent messages. Each item can have its own recipients, subject, body, attachments and idempotency key.
+
+```json
+{
+  "messages": [
+    {
+      "to": ["mina@example.net"],
+      "subject": "Mina's receipt",
+      "text": "Your receipt is ready, Mina.",
+      "idempotency_key": "receipt-123-mina"
+    },
+    {
+      "to": ["leo@example.net"],
+      "subject": "Leo's receipt",
+      "text": "Your receipt is ready, Leo.",
+      "idempotency_key": "receipt-124-leo"
+    }
+  ]
+}
+```
+
+Batch results are returned in input order even when SMTP transactions run concurrently. Each result includes a status and, when available, a Message-ID and SMTP code.
+
+| Status | Meaning |
+| --- | --- |
+| `accepted` | SMTP accepted the message for all recipients. Final delivery is determined by the mail provider. |
+| `partial` | SMTP accepted the message for some recipients. Rejections identify the input field, zero-based index and SMTP code. |
+| `failed` | The message was not accepted. Check the reported validation, rate, connection or SMTP error before retrying. |
+| `unknown` | The server could not determine SMTP acceptance. Check the provider using the Message-ID before attempting another send. |
+
+Reuse a per-message `idempotency_key` for a retry of the same payload. The server remembers accepted, partially accepted, or uncertain keyed attempts for seven days, including across restarts. An identical message also has a two-minute duplicate window without a key. Uncertain transactions suppress identical retries for seven days. A retry of the same keyed payload returns the previous result, with `duplicate: true`. For partial acceptance, send a new message containing only the recipients you intend to retry, with a new key.
+
+## Operations
+
+- **SMTP.** STARTTLS commonly uses port 587 and implicit TLS commonly uses port 465. The server verifies certificates and supports PLAIN, LOGIN, and CRAM-MD5 authentication. A trusted anonymous relay can use SMTP without TLS. If your provider requires an app password or a verified sender, configure those on the provider side.
+- **Default limits.** 60 SMTP attempts per rolling minute, four concurrent SMTP connections, 12 MiB per MCP request, 8 MiB of decoded attachments per message, and 20 messages per batch. Change these under **Instance settings**. Individual messages can contain up to 100 recipients and 20 attachments. Base64 and JSON count toward the request limit.
+- **Authorization.** Access tokens last up to 15 minutes. Refresh tokens rotate and last up to 30 days. Grants expire after 90 days. Revoke a connection from **Connections** to invalidate its tokens immediately. The standardized `/oauth/revoke` endpoint is also available.
+- **Data and backups.** Keep `master.key` and `state.json` together. To capture a consistent backup, stop the app and back up the entire data volume. Protect the backup as a secret. SMTP settings are encrypted with AES-256-GCM, the admin password uses PBKDF2-SHA256, and OAuth secrets and tokens are stored as hashes. The server retains up to 500 recent SMTP outcomes for 30 days. It does not retain bodies, attachments, subjects, or recipient addresses.
+- **Upgrades.** Run `git pull` and `docker compose up -d --build`. Keep the named volume and use one running instance per volume. If you change the public origin, reconnect your OAuth clients.
+- **Health.** `GET /healthz` returns 204 when the service is running. Use the dashboard's SMTP test to check credentials and reachability.
+
+| Symptom | Check |
+| --- | --- |
+| Client cannot reach the server | Verify public DNS, HTTPS, proxy routing and the complete URL ending in `/mcp`. |
+| Discovery works but OAuth fails | Confirm that the proxy preserves `Host`, the callback matches registered metadata, and the client supports S256 PKCE. |
+| SMTP test fails | Check outbound ports, encryption mode, certificate hostname and SMTP credentials. Some hosts block outbound SMTP. |
+| Request returns 413 | Raise both the proxy upload limit and the app request limit, or split the batch. |
+| Provider accepted the send but the email is missing | Use the Message-ID to check provider logs, delivery rules and spam filtering. |
+
+## Development
+
+Requires Go 1.24 or later. The app uses the Go standard library and embeds the web assets at build time.
+
+```sh
+go run ./cmd/lite-mail-mcp
+go test ./...
+go vet ./...
+```
+
+Open [http://localhost:8080](http://localhost:8080) and retrieve the local setup key with `go run ./cmd/lite-mail-mcp setup-key`. The integration tests use a local SMTP fixture and do not send real email.
+
+```text
+cmd/lite-mail-mcp/     CLI entry point
+internal/bridge/       SMTP, MIME, OAuth, MCP, storage and integration tests
+internal/bridge/web/   Embedded dashboard, setup and consent pages
+.github/workflows/    Automated Go checks and container build
+```
+
+Protocol references include [MCP Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http) and [MCP authorization](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization).
+
+## License
+
+[MIT](LICENSE)

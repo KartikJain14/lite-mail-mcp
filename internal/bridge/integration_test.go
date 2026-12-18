@@ -1,0 +1,346 @@
+package bridge
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/mail"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func fixture(t *testing.T) (*app, string) {
+	t.Helper()
+	dir := t.TempDir()
+	s, err := openStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.lock.Close() })
+	a, err := newApp(s, "https://mail.example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a, dir
+}
+
+type smtpSink struct {
+	address  *net.TCPAddr
+	mu       sync.Mutex
+	messages []string
+}
+
+func startSink(t *testing.T) *smtpSink {
+	t.Helper()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink := &smtpSink{address: ln.Addr().(*net.TCPAddr)}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var wg sync.WaitGroup
+		defer wg.Wait()
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			wg.Add(1)
+			go func() { defer wg.Done(); sink.handle(c) }()
+		}
+	}()
+	t.Cleanup(func() { _ = ln.Close(); <-done })
+	return sink
+}
+
+func (s *smtpSink) handle(c net.Conn) {
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	input := bufio.NewReader(c)
+	reply := func(v string) { _, _ = fmt.Fprint(c, v+"\r\n") }
+	reply("220 smtp.test")
+	for {
+		line, err := input.ReadString('\n')
+		if err != nil {
+			return
+		}
+		switch {
+		case strings.HasPrefix(line, "EHLO "):
+			reply("250-smtp.test\r\n250 SMTPUTF8")
+		case strings.HasPrefix(line, "MAIL FROM:"):
+			reply("250 sender accepted")
+		case strings.HasPrefix(line, "RCPT TO:<reject@"):
+			reply("550 recipient rejected")
+		case strings.HasPrefix(line, "RCPT TO:"):
+			reply("250 recipient accepted")
+		case strings.HasPrefix(line, "DATA"):
+			reply("354 go ahead")
+			var raw strings.Builder
+			for {
+				line, err = input.ReadString('\n')
+				if err != nil {
+					return
+				}
+				if line == ".\r\n" {
+					break
+				}
+				raw.WriteString(line)
+			}
+			s.mu.Lock()
+			s.messages = append(s.messages, raw.String())
+			s.mu.Unlock()
+			if strings.Contains(raw.String(), "Subject: uncertain") {
+				return
+			}
+			reply("250 queued")
+		case strings.HasPrefix(line, "RSET"):
+			reply("250 reset")
+		case strings.HasPrefix(line, "QUIT"):
+			reply("221 bye")
+			return
+		default:
+			reply("500 unrecognized command")
+		}
+	}
+}
+
+func hit(h http.Handler, method, path, contentType, body string, fields map[string]string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, "https://mail.example.test"+path, strings.NewReader(body))
+	if contentType != "" {
+		r.Header.Set("Content-Type", contentType)
+	}
+	for k, v := range fields {
+		r.Header.Set(k, v)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func mapBody(t *testing.T, w *httptest.ResponseRecorder, status int) map[string]any {
+	t.Helper()
+	if w.Code != status {
+		t.Fatalf("status %d, want %d: %s", w.Code, status, w.Body.String())
+	}
+	var result map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+func field(t *testing.T, html, pattern string) string {
+	t.Helper()
+	match := regexp.MustCompile(pattern).FindStringSubmatch(html)
+	if len(match) != 2 {
+		t.Fatalf("field not rendered: %s", pattern)
+	}
+	return match[1]
+}
+
+func browserFields(t *testing.T, w *httptest.ResponseRecorder) map[string]string {
+	t.Helper()
+	if w.Code != 200 || len(w.Result().Cookies()) == 0 {
+		t.Fatalf("browser session missing: %d", w.Code)
+	}
+	cookie := w.Result().Cookies()[0]
+	if !cookie.HttpOnly || !cookie.Secure || cookie.SameSite != http.SameSiteLaxMode {
+		t.Fatal("weak browser cookie")
+	}
+	return map[string]string{"Cookie": cookie.Name + "=" + cookie.Value, "Origin": "https://mail.example.test",
+		"X-CSRF-Token": field(t, w.Body.String(), `name="csrf-token" content="([^"]+)"`)}
+}
+
+func formCall(h http.Handler, path string, v url.Values, headers map[string]string) *httptest.ResponseRecorder {
+	return hit(h, "POST", path, "application/x-www-form-urlencoded", v.Encode(), headers)
+}
+
+func TestSetupOAuthSendAndRevoke(t *testing.T) {
+	a, dir := fixture(t)
+	h := a.routes()
+	sink := startSink(t)
+
+	unauth := hit(h, "GET", "/mcp", "", "", nil)
+	if unauth.Code != 401 || !strings.Contains(unauth.Header().Get("WWW-Authenticate"), "oauth-protected-resource/mcp") {
+		t.Fatal("OAuth challenge missing")
+	}
+	resource := mapBody(t, hit(h, "GET", "/.well-known/oauth-protected-resource/mcp", "", "", nil), 200)
+	meta := mapBody(t, hit(h, "GET", "/.well-known/oauth-authorization-server", "", "", nil), 200)
+	if resource["resource"] != a.resourceURL() || meta["issuer"] != a.base {
+		t.Fatal("discovery URLs mismatch")
+	}
+	client := mapBody(t, hit(h, "POST", "/oauth/register", "application/json",
+		`{"client_name":"Example Client","redirect_uris":["https://client.example.test/callback"],"grant_types":["authorization_code","refresh_token"],"token_endpoint_auth_method":"none"}`, nil), 201)
+	const redirect = "https://client.example.test/callback"
+	verifier := randomToken()
+	query := url.Values{"client_id": {client["client_id"].(string)}, "response_type": {"code"}, "redirect_uri": {redirect},
+		"code_challenge_method": {"S256"}, "code_challenge": {digest(verifier)}, "state": {"state-example"}, "resource": {a.resourceURL()}}
+	path := "/oauth/authorize?" + query.Encode()
+
+	setup := hit(h, "GET", path, "", "", nil)
+	if !strings.Contains(setup.Body.String(), "Set up Lite Mail") {
+		t.Fatal("first OAuth connection did not render setup")
+	}
+	browser := browserFields(t, setup)
+	cfg := smtpConfig{Host: "127.0.0.1", Port: sink.address.Port, From: "sender@example.test", Name: "Léa", Encryption: "none"}
+	submission := smtpSubmission{Config: cfg, AdminPassword: "correct-horse-demo"}
+	api := func(path string, body any, headers map[string]string) *httptest.ResponseRecorder {
+		t.Helper()
+		b, _ := json.Marshal(body)
+		return hit(h, "POST", path, "application/json", string(b), headers)
+	}
+	if got := api("/api/smtp/test", submission, browser); got.Code != 403 {
+		t.Fatalf("unclaimed instance allowed SMTP access: %d", got.Code)
+	}
+	submission.SetupKey = setupKey(a.store.key)
+	receipt := mapBody(t, api("/api/smtp/test", submission, browser), 200)["receipt"].(string)
+	if got := api("/api/smtp/save", submission, browser); got.Code != 400 {
+		t.Fatalf("untested setup saved: %d", got.Code)
+	}
+	submission.Receipt = receipt
+	if got := api("/api/smtp/save", submission, nil); got.Code != 403 {
+		t.Fatalf("CSRF check missing: %d", got.Code)
+	}
+	saved := api("/api/smtp/save", submission, browser)
+	if saved.Code != 204 {
+		t.Fatalf("setup failed: %d %s", saved.Code, saved.Body.String())
+	}
+	cookie := saved.Result().Cookies()[0]
+	browser["Cookie"] = cookie.Name + "=" + cookie.Value
+	consent := hit(h, "GET", path, "", "", browser)
+	if consent.Code != 200 || !strings.Contains(consent.Body.String(), "Authorize connection") {
+		t.Fatal("consent missing")
+	}
+	if !strings.Contains(consent.Header().Get("Content-Security-Policy"), "https://client.example.test") {
+		t.Fatal("CSP prevents OAuth callback")
+	}
+	csrf := field(t, consent.Body.String(), `name="csrf" value="([^"]+)"`)
+	transaction := field(t, consent.Body.String(), `name="transaction" value="([^"]+)"`)
+	approval := url.Values{"csrf": {csrf}, "transaction": {transaction}, "decision": {"allow"}}
+	callback := formCall(h, "/oauth/authorize", approval, browser)
+	location, err := url.Parse(callback.Header().Get("Location"))
+	if err != nil || callback.Code != 303 || location.Host != "client.example.test" {
+		t.Fatalf("invalid callback %d %s", callback.Code, location)
+	}
+	q := location.Query()
+	if q.Get("iss") != a.base || q.Get("state") != "state-example" || q.Get("code") == "" {
+		t.Fatal("callback parameters missing")
+	}
+	tokenForm := url.Values{"client_id": {client["client_id"].(string)}, "grant_type": {"authorization_code"}, "code": {q.Get("code")},
+		"redirect_uri": {redirect}, "code_verifier": {randomToken()}, "resource": {a.resourceURL()}}
+	mapBody(t, formCall(h, "/oauth/token", tokenForm, nil), 400)
+	tokenForm.Set("code_verifier", verifier)
+	tokenForm.Set("resource", a.base+"/another")
+	mapBody(t, formCall(h, "/oauth/token", tokenForm, nil), 400)
+	tokenForm.Set("resource", a.resourceURL())
+	tokens := mapBody(t, formCall(h, "/oauth/token", tokenForm, nil), 200)
+	mapBody(t, formCall(h, "/oauth/token", tokenForm, nil), 400)
+	if retry := formCall(h, "/oauth/authorize", approval, browser); !strings.Contains(retry.Header().Get("Location"), "error=access_denied") {
+		t.Fatal("consent was replayable")
+	}
+	bearer := map[string]string{"Authorization": "Bearer " + tokens["access_token"].(string)}
+	if got := hit(h, "POST", "/mcp", "application/json", `{}`, map[string]string{"Origin": "https://other.test", "Authorization": bearer["Authorization"]}); got.Code != 403 {
+		t.Fatal("untrusted origin was accepted")
+	}
+
+	legacy := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"Test","version":"1"}}}`
+	mapBody(t, hit(h, "POST", "/mcp", "application/json", legacy, bearer), 200)
+	notification := `{"jsonrpc":"2.0","method":"notifications/initialized"}`
+	if got := hit(h, "POST", "/mcp", "application/json", notification, bearer); got.Code != 202 || got.Body.Len() != 0 {
+		t.Fatal("legacy notification response mismatch")
+	}
+	headers := map[string]string{"Authorization": bearer["Authorization"], "MCP-Protocol-Version": modernVersion, "Mcp-Method": "server/discover", "Accept": "application/json, text/event-stream"}
+	discover := `{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`
+	discovered := mapBody(t, hit(h, "POST", "/mcp", "application/json", discover, headers), 200)["result"].(map[string]any)
+	if discovered["resultType"] != "complete" || discovered["_meta"] == nil {
+		t.Fatal("modern discovery metadata missing")
+	}
+	headers["Mcp-Method"] = "tools/list"
+	mapBody(t, hit(h, "POST", "/mcp", "application/json", discover, headers), 400)
+	list := mapBody(t, hit(h, "POST", "/mcp", "application/json", strings.Replace(discover, "server/discover", "tools/list", 1), headers), 200)["result"].(map[string]any)
+	if len(list["tools"].([]any)) != 2 {
+		t.Fatal("wrong tools exposed")
+	}
+
+	send := func(name, args string) map[string]any {
+		rpc := fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, name, args)
+		return mapBody(t, hit(h, "POST", "/mcp", "application/json", rpc, bearer), 200)["result"].(map[string]any)["structuredContent"].(map[string]any)
+	}
+	const first = `{"to":["reader@example.test","reject@example.test"],"bcc":["hidden@example.test"],"reply_to":"reply@example.test","subject":"こんにちは","text":"plain body","html":"<b>HTML</b>","attachments":[{"filename":"résumé.txt","mime_type":"text/plain","content_base64":"aGVsbG8="}],"idempotency_key":"personalized-1"}`
+	batch := send("send_batch_emails", `{"messages":[`+first+`,{"to":["other@example.test"],"subject":"second","text":"Personalized"},{"to":["bad"],"subject":"invalid","text":"invalid"}]}`)
+	rows := batch["results"].([]any)
+	if rows[0].(map[string]any)["status"] != "partial" || rows[1].(map[string]any)["status"] != "accepted" || rows[2].(map[string]any)["stage"] != "validation" {
+		t.Fatalf("incorrect batch results: %+v", rows)
+	}
+	duplicate := send("send_email", first)
+	if duplicate["duplicate"] != true || duplicate["message_id"] != rows[0].(map[string]any)["message_id"] {
+		t.Fatal("duplicate did not return prior result")
+	}
+	conflict := send("send_email", strings.Replace(first, "plain body", "changed", 1))
+	if conflict["stage"] != "idempotency" {
+		t.Fatal("idempotency key collision was not rejected")
+	}
+	uncertain := send("send_email", `{"to":["reader@example.test"],"subject":"uncertain","text":"Body","idempotency_key":"unknown"}`)
+	if uncertain["status"] != "unknown" {
+		t.Fatalf("uncertain SMTP result: %+v", uncertain)
+	}
+	if got := send("send_email", `{"to":["reader@example.test"],"subject":"uncertain","text":"Body","idempotency_key":"unknown"}`); got["duplicate"] != true {
+		t.Fatal("uncertain SMTP delivery was not suppressed")
+	}
+	sink.mu.Lock()
+	messages := append([]string(nil), sink.messages...)
+	sink.mu.Unlock()
+	if len(messages) != 3 {
+		t.Fatalf("SMTP saw %d sends", len(messages))
+	}
+	var mimeMail *mail.Message
+	for _, message := range messages {
+		if strings.Contains(message, "multipart/mixed") {
+			mimeMail, err = mail.ReadMessage(strings.NewReader(message))
+		}
+	}
+	if err != nil || mimeMail == nil || mimeMail.Header.Get("Bcc") != "" || mimeMail.Header.Get("Reply-To") == "" {
+		t.Fatal("incorrect MIME headers")
+	}
+	data, _ := io.ReadAll(mimeMail.Body)
+	if !bytes.Contains(data, []byte("multipart/alternative")) || !bytes.Contains(data, []byte("aGVsbG8=")) || !bytes.Contains(data, []byte("filename*=")) {
+		t.Fatal("multipart email or attachment missing")
+	}
+	disk, err := os.ReadFile(filepath.Join(dir, "state.json"))
+	if err != nil || bytes.Contains(disk, []byte("plain body")) || bytes.Contains(disk, []byte("hidden@example.test")) || bytes.Contains(disk, []byte(tokens["access_token"].(string))) || bytes.Contains(disk, []byte(submission.AdminPassword)) {
+		t.Fatal("sensitive content persisted in plaintext")
+	}
+
+	if err = a.store.lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := openStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.lock.Close()
+	a.store = reopened
+	if got := send("send_email", first); got["duplicate"] != true {
+		t.Fatal("duplicate protection did not survive a restart")
+	}
+	refreshForm := url.Values{"client_id": {client["client_id"].(string)}, "grant_type": {"refresh_token"}, "refresh_token": {tokens["refresh_token"].(string)}}
+	renewed := mapBody(t, formCall(h, "/oauth/token", refreshForm, nil), 200)
+	bearer["Authorization"] = "Bearer " + renewed["access_token"].(string)
+	mapBody(t, formCall(h, "/oauth/token", refreshForm, nil), 400)
+	if hit(h, "POST", "/mcp", "application/json", legacy, bearer).Code != 401 {
+		t.Fatal("refresh replay did not revoke the grant")
+	}
+}
