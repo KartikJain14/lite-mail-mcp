@@ -180,8 +180,6 @@ func (s *store) sign(purpose, value string) string {
 	return mac(s.key, purpose, value)
 }
 
-func setupKey(key []byte) string { return mac(key, "initial setup", "v1") }
-
 func (s *store) aead() cipher.AEAD {
 	block, err := aes.NewCipher(s.key)
 	if err != nil {

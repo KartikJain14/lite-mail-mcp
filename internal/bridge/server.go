@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"mime"
@@ -15,7 +14,6 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -31,6 +29,7 @@ type app struct {
 	base          string
 	host          string
 	secure        bool
+	setupKeyHash  string
 	mcpSlots      chan struct{}
 	smtpTests     chan struct{}
 	authSlots     chan struct{}
@@ -54,7 +53,7 @@ func configValue(key, fallback string) string {
 	return fallback
 }
 
-func newApp(s *store, publicURL string) (*app, error) {
+func newApp(s *store, publicURL, setupKeyHash string) (*app, error) {
 	u, err := url.Parse(publicURL)
 	if err != nil || u.Hostname() == "" || u.User != nil || (u.Path != "" && u.Path != "/") ||
 		u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(publicURL, "#") {
@@ -65,7 +64,8 @@ func newApp(s *store, publicURL string) (*app, error) {
 	}
 	u.Host = strings.ToLower(u.Host)
 	return &app{store: s, base: u.Scheme + "://" + u.Host, host: u.Host, secure: u.Scheme == "https",
-		mcpSlots: make(chan struct{}, 8), smtpTests: make(chan struct{}, 2), authSlots: make(chan struct{}, 4),
+		setupKeyHash: setupKeyHash,
+		mcpSlots:     make(chan struct{}, 8), smtpTests: make(chan struct{}, 2), authSlots: make(chan struct{}, 4),
 		guard: map[string]attemptWindow{}, cimd: newMetadataFetcher()}, nil
 }
 
@@ -193,16 +193,8 @@ func periodicCleanup(ctx context.Context, s *store) {
 }
 
 func Run() error {
-	dir := configValue("DATA_DIR", "data")
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
-		case "setup-key":
-			key, err := os.ReadFile(filepath.Join(dir, "master.key"))
-			if err != nil || len(key) != 32 {
-				return errors.New("start the server once to initialize its data directory")
-			}
-			fmt.Println(setupKey(key))
-			return nil
 		case "healthcheck":
 			client := http.Client{Timeout: 3 * time.Second}
 			resp, err := client.Get("http://127.0.0.1:8080/healthz")
@@ -218,13 +210,25 @@ func Run() error {
 			return errors.New("unknown command")
 		}
 	}
+	return runServer()
+}
+
+var errSetupKeyRequired = errors.New("SETUP_KEY is required. Set it in .env or in the container environment before starting")
+
+func runServer() error {
+	setupKey := strings.TrimSpace(os.Getenv("SETUP_KEY"))
+	if setupKey == "" {
+		return errSetupKeyRequired
+	}
+
+	dir := configValue("DATA_DIR", "data")
 	publicURL := configValue("PUBLIC_URL", "http://localhost:8080")
 	s, err := openStore(dir)
 	if err != nil {
 		return err
 	}
 	defer s.lock.Close()
-	a, err := newApp(s, publicURL)
+	a, err := newApp(s, publicURL, digest(setupKey))
 	if err != nil {
 		return err
 	}

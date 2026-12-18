@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -20,6 +21,8 @@ import (
 	"time"
 )
 
+const testSetupKey = "test-fixture-setup-key"
+
 func fixture(t *testing.T) (*app, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -28,11 +31,25 @@ func fixture(t *testing.T) (*app, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.lock.Close() })
-	a, err := newApp(s, "https://mail.example.test")
+	a, err := newApp(s, "https://mail.example.test", digest(testSetupKey))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return a, dir
+}
+
+func TestStartupRequiresSetupKey(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "unused-data")
+	t.Setenv("DATA_DIR", dir)
+	for _, key := range []string{"", "   "} {
+		t.Setenv("SETUP_KEY", key)
+		if err := runServer(); !errors.Is(err, errSetupKeyRequired) {
+			t.Fatalf("startup with an empty setup key returned %v", err)
+		}
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("startup touched the data directory without a setup key: %v", err)
+	}
 }
 
 type smtpSink struct {
@@ -241,7 +258,7 @@ func testSetupOAuthSendAndRevoke(t *testing.T, authMethod string, methods []stri
 	}
 	browser := browserFields(t, setup)
 	cfg := smtpConfig{Host: "127.0.0.1", Port: sink.address.Port, From: "sender@example.test", Name: "Léa", Encryption: "none"}
-	submission := smtpSubmission{Config: cfg, AdminPassword: "correct-horse-demo"}
+	submission := smtpSubmission{Config: cfg, SetupKey: "wrong-setup-key", AdminPassword: "correct-horse-demo"}
 	api := func(path string, body any, headers map[string]string) *httptest.ResponseRecorder {
 		t.Helper()
 		b, _ := json.Marshal(body)
@@ -250,7 +267,7 @@ func testSetupOAuthSendAndRevoke(t *testing.T, authMethod string, methods []stri
 	if got := api("/api/smtp/test", submission, browser); got.Code != 403 {
 		t.Fatalf("unclaimed instance allowed SMTP access: %d", got.Code)
 	}
-	submission.SetupKey = setupKey(a.store.key)
+	submission.SetupKey = testSetupKey
 	receipt := mapBody(t, api("/api/smtp/test", submission, browser), 200)["receipt"].(string)
 	if got := api("/api/smtp/save", submission, browser); got.Code != 400 {
 		t.Fatalf("untested setup saved: %d", got.Code)

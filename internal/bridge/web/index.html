@@ -122,7 +122,7 @@
 <form id="smtp-form" class="stack">
   {{if eq .Mode "setup"}}
   <fieldset><legend>Administrator access</legend><div class="fields">
-    <label>Setup key<input name="setup_key" type="password" autocomplete="off" required><small>Run <code>docker compose exec mail lite-mail-mcp setup-key</code> on the host.</small></label>
+    <label>Setup key<input name="setup_key" type="password" autocomplete="off" required><small>Use the <code>SETUP_KEY</code> configured for this deployment.</small></label>
     <label>New admin password<input name="admin_password" type="password" autocomplete="new-password" minlength="12" maxlength="256" required><small>Use at least 12 characters.</small></label>
   </div></fieldset>
   {{end}}

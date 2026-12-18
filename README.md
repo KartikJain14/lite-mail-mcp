@@ -25,15 +25,16 @@ cd lite-mail-mcp
 cp .env.example .env
 ```
 
+Set `SETUP_KEY` in `.env` to a random secret. You can generate one with `openssl rand -hex 32`. The server requires this variable at startup.
+
 Set `PUBLIC_URL=https://mail.example.com` in `.env`, and route that hostname to the app using your HTTPS reverse proxy. For loopback testing, leave `PUBLIC_URL=http://localhost:8080`.
 
 ```sh
 docker compose up -d --build
-docker compose exec mail lite-mail-mcp setup-key
 ```
 
 1. In your MCP client, add `https://mail.example.com/mcp` and start OAuth. You can also open the dashboard at `https://mail.example.com/` and set up SMTP first.
-2. On the setup page, enter the host-generated setup key and choose an admin password.
+2. On the setup page, enter the `SETUP_KEY` value from `.env` and choose an admin password.
 3. Enter your SMTP hostname, port, username, password, sender address, sender name, and encryption mode. Select **Test connection**, then **Save and continue**.
 4. Review the client's sending permission and select **Authorize client**. Later connections reuse the saved SMTP settings.
 
@@ -53,12 +54,13 @@ With Nginx, Traefik, a NAS proxy, or a managed ingress, route the entire origin 
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
+| `SETUP_KEY` | Required | Deployment secret entered on the initial setup page. |
 | `PUBLIC_URL` | `http://localhost:8080` | Canonical public origin for OAuth and the dashboard. HTTPS is required outside loopback. |
 | `HOST_PORT` | `8080` | Loopback port published by Compose. |
 | `DATA_DIR` | `/data` in Docker, `data` for the binary | Persistent storage directory. |
 | `LISTEN_ADDR` | `0.0.0.0:8080` in Docker, `127.0.0.1:8080` for the binary | Internal HTTP listen address. |
 
-On another Docker-compatible platform, build the supplied Dockerfile, mount a writable persistent volume at `/data`, and set `PUBLIC_URL`. The image runs as UID and GID 65532. If using a bind mount, give that user write access to the mount.
+On another Docker-compatible platform, build the supplied Dockerfile, mount a writable persistent volume at `/data`, and set `SETUP_KEY` and `PUBLIC_URL` in the container environment. The image runs as UID and GID 65532. If using a bind mount, give that user write access to the mount.
 
 ## Connect a client
 
@@ -155,7 +157,7 @@ Reuse a per-message `idempotency_key` for a retry of the same payload. The serve
 - **Default limits.** 60 SMTP attempts per rolling minute, four concurrent SMTP connections, 12 MiB per MCP request, 8 MiB of decoded attachments per message, and 20 messages per batch. Change these under **Instance settings**. Individual messages can contain up to 100 recipients and 20 attachments. Base64 and JSON count toward the request limit.
 - **Authorization.** Access tokens last up to 15 minutes. Refresh tokens rotate and last up to 30 days. Grants expire after 90 days. Revoke a connection from **Connections** to invalidate its tokens immediately. The standardized `/oauth/revoke` endpoint is also available.
 - **Data and backups.** Keep `master.key` and `state.json` together. To capture a consistent backup, stop the app and back up the entire data volume. Protect the backup as a secret. SMTP settings are encrypted with AES-256-GCM, the admin password uses PBKDF2-SHA256, and OAuth secrets and tokens are stored as hashes. The server retains up to 500 recent SMTP outcomes for 30 days. It does not retain bodies, attachments, subjects, or recipient addresses.
-- **Upgrades.** Run `git pull` and `docker compose up -d --build`. Keep the named volume and use one running instance per volume. If you change the public origin, reconnect your OAuth clients.
+- **Upgrades.** Add `SETUP_KEY` to `.env` if you are upgrading from a version that generated a setup key. Run `git pull` and `docker compose up -d --build`. Keep the named volume and use one running instance per volume. If you change the public origin, reconnect your OAuth clients.
 - **Health.** `GET /healthz` returns 204 when the service is running. Use the dashboard's SMTP test to check credentials and reachability.
 
 | Symptom | Check |
@@ -172,12 +174,13 @@ Reuse a per-message `idempotency_key` for a retry of the same payload. The serve
 Requires Go 1.24 or later. The app uses the Go standard library and embeds the web assets at build time.
 
 ```sh
+export SETUP_KEY='replace-with-your-random-setup-key'
 go run ./cmd/lite-mail-mcp
 go test ./...
 go vet ./...
 ```
 
-Open [http://localhost:8080](http://localhost:8080) and retrieve the local setup key with `go run ./cmd/lite-mail-mcp setup-key`. The integration tests use a local SMTP fixture and do not send real email.
+Open [http://localhost:8080](http://localhost:8080) and enter the configured `SETUP_KEY`. The integration tests use a local SMTP fixture and do not send real email.
 
 ```text
 cmd/lite-mail-mcp/     CLI entry point
