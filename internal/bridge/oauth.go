@@ -335,9 +335,13 @@ func (a *app) oauthRedirect(w http.ResponseWriter, r *http.Request, req consentR
 
 func (a *app) authorizeAction(w http.ResponseWriter, r *http.Request) {
 	f, err := readForm(w, r, 20<<10)
+	if err != nil {
+		http.Error(w, "Invalid authorization form. Open the connection request again.", 400)
+		return
+	}
 	browser := a.browser(r)
-	if err != nil || !a.csrfOK(r, browser, f.Get("csrf")) {
-		http.Error(w, "Your browser session expired. Open the connection request again.", 403)
+	if !a.csrfOK(r, browser, f.Get("csrf")) {
+		http.Error(w, "Could not verify the authorization form. Open the connection request again.", 403)
 		return
 	}
 	var req consentRequest

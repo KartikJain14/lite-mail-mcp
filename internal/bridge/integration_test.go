@@ -289,10 +289,21 @@ func testSetupOAuthSendAndRevoke(t *testing.T, authMethod string, methods []stri
 	if !strings.Contains(consent.Header().Get("Content-Security-Policy"), "https://client.example.test") {
 		t.Fatal("CSP prevents OAuth callback")
 	}
+	if consent.Header().Get("Referrer-Policy") != "strict-origin" {
+		t.Fatal("consent page must preserve the form POST Origin without sending the authorization query")
+	}
 	csrf := field(t, consent.Body.String(), `name="csrf" value="([^"]+)"`)
 	transaction := field(t, consent.Body.String(), `name="transaction" value="([^"]+)"`)
 	approval := url.Values{"csrf": {csrf}, "transaction": {transaction}, "decision": {"allow"}}
+	for _, origin := range []string{"null", "https://unrelated.example.test"} {
+		if bad := formCall(h, "/oauth/authorize", approval, map[string]string{"Cookie": browser["Cookie"], "Origin": origin}); bad.Code != 403 {
+			t.Fatalf("consent accepted a foreign origin %q: %d", origin, bad.Code)
+		}
+	}
 	callback := formCall(h, "/oauth/authorize", approval, browser)
+	if callback.Header().Get("Referrer-Policy") != "no-referrer" {
+		t.Fatal("OAuth callback must not send a referrer")
+	}
 	location, err := url.Parse(callback.Header().Get("Location"))
 	if err != nil || callback.Code != 303 || location.Host != "client.example.test" {
 		t.Fatalf("invalid callback %d %s", callback.Code, location)

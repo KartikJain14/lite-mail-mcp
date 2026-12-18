@@ -131,6 +131,9 @@ func (a *app) renderPage(w http.ResponseWriter, r *http.Request, req *consentReq
 			data.RedirectHost = target.Host
 			if data.Mode == "consent" {
 				w.Header().Set("Content-Security-Policy", browserCSP+" "+target.Scheme+"://"+target.Host)
+				// A native form POST needs its Origin for CSRF validation. Only send
+				// the origin as referrer so the authorization query stays private.
+				w.Header().Set("Referrer-Policy", "strict-origin")
 			}
 		}
 	}
