@@ -169,6 +169,19 @@ func formCall(h http.Handler, path string, v url.Values, headers map[string]stri
 }
 
 func TestSetupOAuthSendAndRevoke(t *testing.T) {
+	for _, tc := range []struct {
+		name, authMethod string
+		methods          []string
+	}{
+		{name: "dynamic_registration"},
+		{name: "cimd_public", authMethod: "none"},
+		{name: "cimd_multiple_methods", authMethod: "private_key_jwt", methods: []string{"none", "private_key_jwt"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) { testSetupOAuthSendAndRevoke(t, tc.authMethod, tc.methods) })
+	}
+}
+
+func testSetupOAuthSendAndRevoke(t *testing.T, authMethod string, methods []string) {
 	a, dir := fixture(t)
 	h := a.routes()
 	sink := startSink(t)
@@ -182,17 +195,49 @@ func TestSetupOAuthSendAndRevoke(t *testing.T) {
 	if resource["resource"] != a.resourceURL() || meta["issuer"] != a.base {
 		t.Fatal("discovery URLs mismatch")
 	}
-	client := mapBody(t, hit(h, "POST", "/oauth/register", "application/json",
-		`{"client_name":"Example Client","redirect_uris":["https://client.example.test/callback"],"grant_types":["authorization_code","refresh_token"],"token_endpoint_auth_method":"none"}`, nil), 201)
 	const redirect = "https://client.example.test/callback"
+	const extensionGrant = "urn:ietf:params:oauth:grant-type:jwt-bearer"
+	client := clientMetadata{
+		ID: "https://client.example.test/metadata.json", Name: "Example Client", Redirects: []string{redirect},
+		Method: authMethod, Methods: methods, Grants: []string{"authorization_code", "refresh_token", extensionGrant},
+		Responses: []string{"code"},
+	}
+	clientID := client.ID
+	if authMethod == "" {
+		client.ID = ""
+		client.Method = "none"
+		raw, err := json.Marshal(client)
+		if err != nil {
+			t.Fatal(err)
+		}
+		registered := mapBody(t, hit(h, "POST", "/oauth/register", "application/json", string(raw), nil), 201)
+		clientID = registered["client_id"].(string)
+		if grants := registered["grant_types"].([]any); len(grants) != 2 {
+			t.Fatalf("registration echoed unsupported grants: %v", grants)
+		}
+	} else {
+		raw, err := json.Marshal(client)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.cimd.client.Transport = transportFunc(func(_ *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}},
+				Body: io.NopCloser(bytes.NewReader(raw))}, nil
+		})
+	}
 	verifier := randomToken()
-	query := url.Values{"client_id": {client["client_id"].(string)}, "response_type": {"code"}, "redirect_uri": {redirect},
+	query := url.Values{"client_id": {clientID}, "response_type": {"code"}, "redirect_uri": {redirect},
 		"code_challenge_method": {"S256"}, "code_challenge": {digest(verifier)}, "state": {"state-example"}, "resource": {a.resourceURL()}}
+	query.Set("redirect_uri", redirect+"/other")
+	if bad := hit(h, "GET", "/oauth/authorize?"+query.Encode(), "", "", nil); bad.Code != 400 || bad.Header().Get("Location") != "" {
+		t.Fatal("unregistered callback accepted")
+	}
+	query.Set("redirect_uri", redirect)
 	path := "/oauth/authorize?" + query.Encode()
 
 	setup := hit(h, "GET", path, "", "", nil)
 	if !strings.Contains(setup.Body.String(), "Set up Lite Mail") {
-		t.Fatal("first OAuth connection did not render setup")
+		t.Fatalf("first OAuth connection did not render setup: %d %s", setup.Code, setup.Body.String())
 	}
 	browser := browserFields(t, setup)
 	cfg := smtpConfig{Host: "127.0.0.1", Port: sink.address.Port, From: "sender@example.test", Name: "Léa", Encryption: "none"}
@@ -239,8 +284,11 @@ func TestSetupOAuthSendAndRevoke(t *testing.T) {
 	if q.Get("iss") != a.base || q.Get("state") != "state-example" || q.Get("code") == "" {
 		t.Fatal("callback parameters missing")
 	}
-	tokenForm := url.Values{"client_id": {client["client_id"].(string)}, "grant_type": {"authorization_code"}, "code": {q.Get("code")},
+	tokenForm := url.Values{"client_id": {clientID}, "grant_type": {"authorization_code"}, "code": {q.Get("code")},
 		"redirect_uri": {redirect}, "code_verifier": {randomToken()}, "resource": {a.resourceURL()}}
+	if unsupported := mapBody(t, formCall(h, "/oauth/token", url.Values{"client_id": {clientID}, "grant_type": {extensionGrant}}, nil), 400); unsupported["error"] != "unsupported_grant_type" {
+		t.Fatalf("unexpected result for unsupported grant: %v", unsupported)
+	}
 	mapBody(t, formCall(h, "/oauth/token", tokenForm, nil), 400)
 	tokenForm.Set("code_verifier", verifier)
 	tokenForm.Set("resource", a.base+"/another")
@@ -336,7 +384,7 @@ func TestSetupOAuthSendAndRevoke(t *testing.T) {
 	if got := send("send_email", first); got["duplicate"] != true {
 		t.Fatal("duplicate protection did not survive a restart")
 	}
-	refreshForm := url.Values{"client_id": {client["client_id"].(string)}, "grant_type": {"refresh_token"}, "refresh_token": {tokens["refresh_token"].(string)}}
+	refreshForm := url.Values{"client_id": {clientID}, "grant_type": {"refresh_token"}, "refresh_token": {tokens["refresh_token"].(string)}}
 	renewed := mapBody(t, formCall(h, "/oauth/token", refreshForm, nil), 200)
 	bearer["Authorization"] = "Bearer " + renewed["access_token"].(string)
 	mapBody(t, formCall(h, "/oauth/token", refreshForm, nil), 400)

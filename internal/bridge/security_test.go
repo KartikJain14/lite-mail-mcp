@@ -116,7 +116,7 @@ func TestMetadataDiscovery(t *testing.T) {
 	m.client.Transport = transportFunc(func(r *http.Request) (*http.Response, error) {
 		requests++
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}, "Cache-Control": {"max-age=60"}},
-			Body: io.NopCloser(strings.NewReader(`{"client_id":"https://client.example.test/metadata.json","client_name":"CIMD mail client","redirect_uris":["https://client.example.test/callback"],"token_endpoint_auth_method":"private_key_jwt","token_endpoint_auth_methods_supported":["private_key_jwt","none"],"grant_types":["authorization_code","refresh_token"]}`))}, nil
+			Body: io.NopCloser(strings.NewReader(`{"client_id":"https://client.example.test/metadata.json","client_name":"CIMD mail client","redirect_uris":["https://client.example.test/callback"],"token_endpoint_auth_method":"private_key_jwt","token_endpoint_auth_methods_supported":["private_key_jwt","none"],"grant_types":["authorization_code","refresh_token","urn:ietf:params:oauth:grant-type:jwt-bearer"],"response_types":["code"]}`))}, nil
 	})
 	for range 2 {
 		client, err := m.lookup(context.Background(), id)

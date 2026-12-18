@@ -181,17 +181,10 @@ func metadataValid(m clientMetadata) bool {
 			return false
 		}
 	}
-	for _, v := range m.Responses {
-		if v != "code" {
-			return false
-		}
-	}
-	for _, v := range m.Grants {
-		if v != "authorization_code" && v != "refresh_token" {
-			return false
-		}
-	}
-	return m.Grants == nil || slices.Contains(m.Grants, "authorization_code")
+	// Clients may advertise capabilities for multiple authorization servers.
+	// This server selects the authorization-code flow and advertises its own grants.
+	return (m.Responses == nil || slices.Contains(m.Responses, "code")) &&
+		(m.Grants == nil || slices.Contains(m.Grants, "authorization_code"))
 }
 
 func (a *app) register(w http.ResponseWriter, r *http.Request) {
@@ -281,8 +274,16 @@ func (a *app) authorizePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	client, ok := a.authorizationClient(r, q.Get("client_id"))
-	if !ok || !matchRedirect(client.Redirects, q.Get("redirect_uri")) {
-		http.Error(w, "Unknown OAuth client or unregistered redirect URI.", 400)
+	if !ok {
+		if strings.HasPrefix(q.Get("client_id"), "https://") {
+			http.Error(w, "OAuth client metadata could not be loaded or does not support this authorization flow.", 400)
+			return
+		}
+		http.Error(w, "OAuth client is unknown or expired. Reconnect from your MCP client to register again.", 400)
+		return
+	}
+	if !matchRedirect(client.Redirects, q.Get("redirect_uri")) {
+		http.Error(w, "The OAuth callback URL does not match the client's registered redirect URI.", 400)
 		return
 	}
 	req := consentRequest{

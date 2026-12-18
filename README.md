@@ -66,6 +66,10 @@ On another Docker-compatible platform, build the supplied Dockerfile, mount a wr
 
 Add a custom MCP server in [ChatGPT Plugins](https://chatgpt.com/plugins), enter the full HTTPS URL ending in `/mcp`, and select OAuth. Complete the browser authorization and enable the tools for your conversation. Your account or workspace may need permission to connect custom MCP servers. See the official [ChatGPT connection guide](https://developers.openai.com/plugins/deploy/connect-chatgpt) and [OAuth guide](https://developers.openai.com/plugins/build/auth).
 
+### Claude
+
+In **Customize → Connectors**, add a custom web connector with the full HTTPS URL ending in `/mcp`. Select OAuth and **Use Claude's published identity**. Automatic registration also works if you prefer DCR. See the [Claude custom connector guide](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp).
+
 ### Other MCP clients
 
 Use the same URL with the client's **Streamable HTTP** transport and OAuth discovery. If the client requires manual registration, POST to the registration endpoint listed in authorization metadata. Supply the exact redirect URI provided by your client.
@@ -157,7 +161,8 @@ Reuse a per-message `idempotency_key` for a retry of the same payload. The serve
 | Symptom | Check |
 | --- | --- |
 | Client cannot reach the server | Verify public DNS, HTTPS, proxy routing and the complete URL ending in `/mcp`. |
-| Discovery works but OAuth fails | Confirm that the proxy preserves `Host`, the callback matches registered metadata, and the client supports S256 PKCE. |
+| Client metadata could not be loaded | Check that the server can reach the client's public HTTPS metadata endpoint. You can also select automatic registration if your client offers it. |
+| OAuth callback URL does not match | Confirm that your client uses the exact callback in its published metadata or registration. |
 | SMTP test fails | Check outbound ports, encryption mode, certificate hostname and SMTP credentials. Some hosts block outbound SMTP. |
 | Request returns 413 | Raise both the proxy upload limit and the app request limit, or split the batch. |
 | Provider accepted the send but the email is missing | Use the Message-ID to check provider logs, delivery rules and spam filtering. |
