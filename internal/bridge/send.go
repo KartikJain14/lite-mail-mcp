@@ -21,6 +21,7 @@ type rejectedRecipient struct {
 
 type sendResult struct {
 	smtpFailure
+	Archive    *archiveResult      `json:"archive,omitempty"`
 	MessageID  string              `json:"message_id,omitempty"`
 	Accepted   int                 `json:"accepted_recipients"`
 	Rejected   []rejectedRecipient `json:"rejected_recipients,omitempty"`
@@ -123,6 +124,8 @@ func (a *app) sendOne(ctx context.Context, grantID string, raw json.RawMessage, 
 	}
 	defer a.releaseSMTP()
 	var cfg smtpConfig
+	var mime bytes.Buffer
+	var archiveEnabled bool
 	var result sendResult
 	var fingerprint, explicit, clientName string
 	err = a.store.update(func(d *database) error {
@@ -178,6 +181,33 @@ func (a *app) sendOne(ctx context.Context, grantID string, raw json.RawMessage, 
 		result = sendError("delivery", "This message is in progress or was interrupted. Check the provider using the message ID before another attempt.")
 		result.Status = "unknown"
 		result.MessageID = fmt.Sprintf("<%s@%s>", randomToken(), cfg.From[at+1:])
+		if err := writeEmail(&mime, cfg, msg, result.MessageID, now); err != nil {
+			result = sendError("mime", "The server could not build the message.")
+			return errSkipSend
+		}
+		if !bytes.HasSuffix(mime.Bytes(), []byte("\r\n")) {
+			mime.WriteString("\r\n")
+		}
+		archiveEnabled = cfg.Username != ""
+		if archiveEnabled {
+			payload, err := a.store.encrypt(mime.Bytes())
+			if err != nil {
+				return err
+			}
+			size := len(payload)
+			for _, job := range d.Archives {
+				size += len(job.MIME)
+			}
+			if size > archiveQueueLimit {
+				result = sendError("storage", "The Sent archive queue is full. No SMTP transaction started.")
+				return errSkipSend
+			}
+			result.Archive = &archiveResult{Status: "awaiting_smtp"}
+			d.Archives[result.MessageID] = archiveJob{
+				Target: a.imapTarget(cfg), MIME: payload, Date: now,
+				Fingerprint: fingerprint,
+			}
+		}
 		record := sendRecord{Result: result, Expires: now.Add(7 * 24 * time.Hour).Unix()}
 		d.Sends[fingerprint] = record
 		if explicit != "" {
@@ -192,14 +222,32 @@ func (a *app) sendOne(ctx context.Context, grantID string, raw json.RawMessage, 
 	if err != nil {
 		return sendError("storage", "The server could not reserve the message. No SMTP transaction started.")
 	}
-	result = transmit(ctx, cfg, msg, result)
+	result = a.transmit(ctx, cfg, msg, mime.Bytes(), result)
+	accepted := result.Status == "accepted" || result.Status == "partial"
+	switch {
+	case accepted && archiveEnabled:
+		result.Archive = &archiveResult{Status: "pending"}
+	case accepted:
+		result.Archive = &archiveResult{Status: "unavailable", Stage: "no_authenticated_login"}
+	case result.Status == "unknown" && archiveEnabled:
+		result.Archive = &archiveResult{Status: "awaiting_smtp"}
+	default:
+		result.Archive = &archiveResult{Status: "not_applicable"}
+	}
 	err = a.store.update(func(d *database) error {
 		now := time.Now()
 		switch result.Status {
 		case "failed":
+			delete(d.Archives, result.MessageID)
 			delete(d.Sends, fingerprint)
 			delete(d.Keys, explicit)
 		case "accepted", "partial", "unknown":
+			if accepted && archiveEnabled {
+				job := d.Archives[result.MessageID]
+				job.Ready = true
+				job.Next = now.Add(time.Minute)
+				d.Archives[result.MessageID] = job
+			}
 			record := sendRecord{Result: result, Expires: now.Add(2 * time.Minute).Unix()}
 			if result.Status == "unknown" {
 				record.Expires = now.Add(7 * 24 * time.Hour).Unix()
@@ -219,6 +267,12 @@ func (a *app) sendOne(ctx context.Context, grantID string, raw json.RawMessage, 
 	if err != nil {
 		log.Print("could not persist an SMTP result")
 		result.Message = strings.TrimSpace(result.Message + " The send record could not be updated. Keep the message ID when checking with the provider.")
+		if accepted && archiveEnabled {
+			result.Archive = &archiveResult{Status: "awaiting_smtp", Stage: "storage"}
+		}
+	} else if accepted && archiveEnabled {
+		archived := a.archive(ctx, result.MessageID, *result.Archive)
+		result.Archive = &archived
 	}
 	return result
 }

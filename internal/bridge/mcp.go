@@ -230,7 +230,7 @@ func (a *app) mcp(w http.ResponseWriter, r *http.Request) {
 	case "tools/list":
 		result["tools"] = toolDefinitions(l)
 	case "tools/call":
-		if p.Name != "send_email" && p.Name != "send_batch_emails" {
+		if p.Name != "send_email" && p.Name != "send_batch_emails" && p.Name != "get_status" {
 			rpcFail(w, 200, req.ID, -32602, "Unknown tool name", nil)
 			return
 		}
@@ -287,6 +287,12 @@ func (a *app) cancelMCP(grantID string, id json.RawMessage) {
 }
 
 func (a *app) callTool(ctx context.Context, grantID string, p rpcParams, l limits) map[string]any {
+	if p.Name == "get_status" {
+		if len(p.Arguments) > 0 && (!rawObject(p.Arguments) || strictJSON(bytes.NewReader(p.Arguments), &struct{}{}) != nil) {
+			return toolResult(map[string]string{"error": "get_status accepts no arguments."}, true)
+		}
+		return toolResult(a.getStatus(ctx), false)
+	}
 	var data any
 	var failed bool
 	if p.Name == "send_email" {
@@ -360,10 +366,18 @@ func toolDefinitions(l limits) []map[string]any {
 			"field": schema{"type": "string"}, "index": schema{"type": "integer"}, "smtp_code": schema{"type": "integer"},
 		}, "field", "index", "smtp_code")},
 		"duplicate": schema{"type": "boolean"}, "retry_after_seconds": schema{"type": "integer"},
+		"archive": objectSchema(schema{
+			"status": schema{"type": "string"}, "folder": schema{"type": "string"},
+			"uid": schema{"type": "integer"}, "stage": schema{"type": "string"},
+		}, "status"),
 	}, "status", "accepted_recipients")
 	annotations := map[string]bool{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true}
 	return []map[string]any{
-		{"name": "send_email", "title": "Send email", "description": "Send one email immediately via the configured SMTP provider. SMTP acceptance does not confirm inbox delivery.", "inputSchema": message, "outputSchema": result, "annotations": annotations},
+		{"name": "get_status", "title": "Get mail connection status",
+			"description": "Check the configured sender, SMTP and IMAP connections, and Sent folder without sending mail or returning mailbox contents.",
+			"inputSchema": schema{"type": "object", "properties": schema{}, "additionalProperties": false},
+			"annotations": map[string]bool{"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true}},
+		{"name": "send_email", "title": "Send email", "description": "Send one email immediately via the configured SMTP provider. Reports SMTP acceptance and Sent archive status separately. SMTP acceptance does not confirm inbox delivery.", "inputSchema": message, "outputSchema": result, "annotations": annotations},
 		{"name": "send_batch_emails", "title": "Send a batch of emails", "description": "Send independent, personalized emails. Results are in input order. Review per-message status before retrying.", "inputSchema": objectSchema(schema{
 			"messages": schema{"type": "array", "items": message, "minItems": 1, "maxItems": l.Batch},
 		}, "messages"), "outputSchema": objectSchema(schema{"results": schema{"type": "array", "items": result}, "error": schema{"type": "string"}}, "results"), "annotations": annotations},

@@ -112,10 +112,21 @@ func openSMTP(ctx context.Context, cfg smtpConfig) (smtpConnection, smtpFailure)
 	return dialSMTP(ctx, cfg, &tls.Config{ServerName: cfg.Host, MinVersion: tls.VersionTLS12})
 }
 
+type mailDialer func(context.Context, string, string) (net.Conn, error)
+
 func dialSMTP(ctx context.Context, cfg smtpConfig, tlsConfig *tls.Config) (smtpConnection, smtpFailure) {
-	target := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
 	dial := net.Dialer{Timeout: 8 * time.Second}
-	raw, err := dial.DialContext(ctx, "tcp", target)
+	return connectSMTP(ctx, cfg, tlsConfig, dial.DialContext)
+}
+
+func (a *app) openSMTP(ctx context.Context, cfg smtpConfig) (smtpConnection, smtpFailure) {
+	tlsConfig := &tls.Config{ServerName: cfg.Host, MinVersion: tls.VersionTLS12, RootCAs: a.mailRoots}
+	return connectSMTP(ctx, cfg, tlsConfig, a.dialMail)
+}
+
+func connectSMTP(ctx context.Context, cfg smtpConfig, tlsConfig *tls.Config, dial mailDialer) (smtpConnection, smtpFailure) {
+	target := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
+	raw, err := dial(ctx, "tcp", target)
 	if err != nil {
 		return smtpConnection{}, failure("connect", "Check the SMTP hostname, port, firewall and outbound SMTP access.", err)
 	}
@@ -220,8 +231,8 @@ func testSMTP(ctx context.Context, cfg smtpConfig) smtpFailure {
 	return smtpFailure{}
 }
 
-func transmit(ctx context.Context, cfg smtpConfig, msg preparedEmail, result sendResult) sendResult {
-	conn, f := openSMTP(ctx, cfg)
+func (a *app) transmit(ctx context.Context, cfg smtpConfig, msg preparedEmail, mime []byte, result sendResult) sendResult {
+	conn, f := a.openSMTP(ctx, cfg)
 	if f.Status != "" {
 		result.smtpFailure = f
 		return result
@@ -258,7 +269,7 @@ func transmit(ctx context.Context, cfg smtpConfig, msg preparedEmail, result sen
 		result.smtpFailure = failure("data", "SMTP refused to start message transfer. Check provider policy and size limits.", err)
 		return result
 	}
-	if err := writeEmail(data, cfg, msg, result.MessageID); err != nil {
+	if _, err := data.Write(mime); err != nil {
 		result.smtpFailure = failure("data", "Message upload was interrupted before completion.", err)
 		return result
 	}

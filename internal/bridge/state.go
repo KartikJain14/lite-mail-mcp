@@ -44,6 +44,7 @@ type database struct {
 	Access   map[string]accessToken
 	Refresh  map[string]refreshToken
 	Sessions map[string]int64
+	Archives map[string]archiveJob
 	Sends    map[string]sendRecord
 	Keys     map[string]sendKey
 	History  []historyEntry
@@ -78,7 +79,7 @@ func (s *store) load(dir string) error {
 	s.state = database{
 		Version: 1, Limits: defaultLimits, Clients: map[string]oauthClient{}, Grants: map[string]grant{},
 		Codes: map[string]authCode{}, Access: map[string]accessToken{}, Refresh: map[string]refreshToken{},
-		Sessions: map[string]int64{}, Sends: map[string]sendRecord{}, Keys: map[string]sendKey{},
+		Archives: map[string]archiveJob{}, Sessions: map[string]int64{}, Sends: map[string]sendRecord{}, Keys: map[string]sendKey{},
 	}
 	data, err := os.ReadFile(s.dataFile)
 	if err == nil {
@@ -122,6 +123,7 @@ func (s *store) update(fn func(*database) error) error {
 	next.Access = maps.Clone(next.Access)
 	next.Refresh = maps.Clone(next.Refresh)
 	next.Sessions = maps.Clone(next.Sessions)
+	next.Archives = maps.Clone(next.Archives)
 	next.Sends = maps.Clone(next.Sends)
 	next.Keys = maps.Clone(next.Keys)
 	next.History = slices.Clone(next.History)
@@ -220,8 +222,10 @@ func (d *database) prune(now time.Time) {
 	maps.DeleteFunc(d.Sessions, func(_ string, v int64) bool { return v <= unix })
 	maps.DeleteFunc(d.Grants, func(_ string, v grant) bool { return v.Expires <= unix })
 	maps.DeleteFunc(d.Clients, func(_ string, v oauthClient) bool { return v.Expires != 0 && v.Expires <= unix })
-	maps.DeleteFunc(d.Sends, func(_ string, v sendRecord) bool { return v.Expires <= unix })
-	maps.DeleteFunc(d.Keys, func(_ string, v sendKey) bool { return v.Expires <= unix })
+	maps.DeleteFunc(d.Sends, func(_ string, v sendRecord) bool {
+		return v.Expires <= unix && d.Archives[v.Result.MessageID].MIME == ""
+	})
+	maps.DeleteFunc(d.Keys, func(_ string, v sendKey) bool { return v.Expires <= unix && d.Archives[v.Result.MessageID].MIME == "" })
 	d.Rate = slices.DeleteFunc(d.Rate, func(t int64) bool { return t <= now.Add(-time.Minute).UnixNano() })
 	d.History = slices.DeleteFunc(d.History, func(v historyEntry) bool { return v.At <= now.Add(-30*24*time.Hour).Unix() })
 }

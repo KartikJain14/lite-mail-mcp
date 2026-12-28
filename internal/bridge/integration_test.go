@@ -3,6 +3,7 @@ package bridge
 import (
 	"bufio"
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -53,6 +54,7 @@ func TestStartupRequiresSetupKey(t *testing.T) {
 }
 
 type smtpSink struct {
+	auth     bool
 	address  *net.TCPAddr
 	mu       sync.Mutex
 	messages []string
@@ -96,7 +98,18 @@ func (s *smtpSink) handle(c net.Conn) {
 		}
 		switch {
 		case strings.HasPrefix(line, "EHLO "):
-			reply("250-smtp.test\r\n250 SMTPUTF8")
+			if s.auth {
+				reply("250-smtp.test\r\n250-SMTPUTF8\r\n250 AUTH PLAIN")
+			} else {
+				reply("250-smtp.test\r\n250 SMTPUTF8")
+			}
+		case s.auth && strings.HasPrefix(line, "AUTH PLAIN "):
+			expected := base64.StdEncoding.EncodeToString([]byte("\x00" + fakeLogin + "\x00" + fakePassword))
+			if strings.TrimSpace(strings.TrimPrefix(line, "AUTH PLAIN ")) != expected {
+				reply("535 wrong credentials")
+			} else {
+				reply("235 authenticated")
+			}
 		case strings.HasPrefix(line, "MAIL FROM:"):
 			reply("250 sender accepted")
 		case strings.HasPrefix(line, "RCPT TO:<reject@"):
@@ -347,7 +360,7 @@ func testSetupOAuthSendAndRevoke(t *testing.T, authMethod string, methods []stri
 	headers["Mcp-Method"] = "tools/list"
 	mapBody(t, hit(h, "POST", "/mcp", "application/json", discover, headers), 400)
 	list := mapBody(t, hit(h, "POST", "/mcp", "application/json", strings.Replace(discover, "server/discover", "tools/list", 1), headers), 200)["result"].(map[string]any)
-	if len(list["tools"].([]any)) != 2 {
+	if len(list["tools"].([]any)) != 3 {
 		t.Fatal("wrong tools exposed")
 	}
 

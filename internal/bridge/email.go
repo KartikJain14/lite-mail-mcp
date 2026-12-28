@@ -152,7 +152,7 @@ func foldWords(s string) string {
 	return s
 }
 
-func writeEmail(w io.Writer, cfg smtpConfig, msg preparedEmail, id string) error {
+func writeEmail(w io.Writer, cfg smtpConfig, msg preparedEmail, id string, date time.Time) error {
 	m := mimeWriter{w: bufio.NewWriter(w)}
 	from, _ := parseMailbox(cfg.From)
 	from.Name = cfg.Name
@@ -163,7 +163,7 @@ func writeEmail(w io.Writer, cfg smtpConfig, msg preparedEmail, id string) error
 		m.header("Reply-To", foldWords(msg.Reply.String()))
 	}
 	m.header("Subject", foldWords(encodedWords(*msg.Subject)))
-	m.header("Date", time.Now().UTC().Format(time.RFC1123Z))
+	m.header("Date", date.UTC().Format(time.RFC1123Z))
 	m.header("Message-ID", id)
 	m.header("MIME-Version", "1.0")
 	if len(msg.Attachments) > 0 {

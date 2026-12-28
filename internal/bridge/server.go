@@ -4,16 +4,19 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"log"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -26,6 +29,11 @@ const browserCSP = "default-src 'none'; script-src 'self'; style-src 'self'; con
 
 type app struct {
 	store         *store
+	imap          imapTarget
+	mailRoots     *x509.CertPool
+	dialMail      mailDialer
+	archiveMu     sync.Mutex
+	archiving     map[string]bool
 	base          string
 	host          string
 	secure        bool
@@ -63,7 +71,12 @@ func newApp(s *store, publicURL, setupKeyHash string) (*app, error) {
 		return nil, errors.New("PUBLIC_URL requires HTTPS except on loopback")
 	}
 	u.Host = strings.ToLower(u.Host)
-	return &app{store: s, base: u.Scheme + "://" + u.Host, host: u.Host, secure: u.Scheme == "https",
+	port, err := strconv.Atoi(configValue("IMAP_PORT", "993"))
+	host, folder := os.Getenv("IMAP_HOST"), os.Getenv("IMAP_SENT_FOLDER")
+	if err != nil || port < 1 || port > 65535 || !headerValue(folder) || len(folder) > 4096 {
+		return nil, errors.New("invalid IMAP_PORT or IMAP_SENT_FOLDER")
+	}
+	return &app{store: s, dialMail: (&net.Dialer{Timeout: 5 * time.Second}).DialContext, imap: imapTarget{Host: host, Port: port, Folder: folder}, base: u.Scheme + "://" + u.Host, host: u.Host, secure: u.Scheme == "https",
 		setupKeyHash: setupKeyHash,
 		mcpSlots:     make(chan struct{}, 8), smtpTests: make(chan struct{}, 2), authSlots: make(chan struct{}, 4),
 		guard: map[string]attemptWindow{}, cimd: newMetadataFetcher()}, nil
@@ -72,6 +85,7 @@ func newApp(s *store, publicURL, setupKeyHash string) (*app, error) {
 func (a *app) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/mcp", a.mcp)
+	mux.HandleFunc("GET /api/status", a.statusEndpoint)
 	mux.HandleFunc("GET /.well-known/oauth-protected-resource", a.protectedResource)
 	mux.HandleFunc("GET /.well-known/oauth-protected-resource/mcp", a.protectedResource)
 	mux.HandleFunc("GET /.well-known/oauth-authorization-server", a.authorizationMetadata)
@@ -236,7 +250,15 @@ func runServer() error {
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 110 * time.Second,
 		IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	archiveDone := make(chan struct{})
+	go func() {
+		defer close(archiveDone)
+		a.archiveWorker(ctx)
+	}()
+	defer func() {
+		stop()
+		<-archiveDone
+	}()
 	go periodicCleanup(ctx, s)
 	done := make(chan error, 1)
 	go func() { done <- server.ListenAndServe() }()

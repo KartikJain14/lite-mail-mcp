@@ -140,7 +140,7 @@ Pass an array of independent messages. Each item can have its own recipients, su
 }
 ```
 
-Batch results are returned in input order even when SMTP transactions run concurrently. Each result includes a status and, when available, a Message-ID and SMTP code.
+Batch results are returned in input order even when SMTP transactions run concurrently. Both tools report the SMTP outcome in `status` and share the same Sent archive path. Each SMTP transaction includes a Message-ID and, when available, an SMTP code.
 
 | Status | Meaning |
 | --- | --- |
@@ -149,14 +149,31 @@ Batch results are returned in input order even when SMTP transactions run concur
 | `failed` | The message was not accepted. Check the reported validation, rate, connection or SMTP error before retrying. |
 | `unknown` | The server could not determine SMTP acceptance. Check the provider using the Message-ID before attempting another send. |
 
-Reuse a per-message `idempotency_key` for a retry of the same payload. The server remembers accepted, partially accepted, or uncertain keyed attempts for seven days, including across restarts. An identical message also has a two-minute duplicate window without a key. Uncertain transactions suppress identical retries for seven days. A retry of the same keyed payload returns the previous result, with `duplicate: true`. For partial acceptance, send a new message containing only the recipients you intend to retry, with a new key.
+Reuse a per-message `idempotency_key` for a retry of the same payload. The server remembers accepted, partially accepted, or uncertain keyed attempts for seven days, including across restarts. An identical message also has a two-minute duplicate window without a key. Pending archive jobs and SMTP-uncertain jobs with a staged archive also preserve their duplicate records while the jobs are retained. A retry of the same keyed payload returns the previous result, with `duplicate: true`. For partial acceptance, send a new message containing only the recipients you intend to retry, with a new key.
+
+### Sent archive and `get_status`
+
+Authenticated SMTP sends automatically archive one copy per accepted message, including partial acceptance. The bridge builds the MIME once and uses the same bytes for SMTP and IMAP, preserving the Date and Message-ID. The `archive` result reports:
+
+| Archive status | Meaning |
+| --- | --- |
+| `archived` | The message is in the reported Sent folder. `uid` is included when the server supplies it or the bridge finds it through a Message-ID lookup. |
+| `pending` | SMTP accepted the message and the encrypted job is queued for IMAP retry. `stage` identifies where the last archive attempt stopped when available. |
+| `awaiting_smtp` | SMTP acceptance is in progress, uncertain, or could not be recorded durably. The job is held for reconciliation using the Message-ID. |
+| `unavailable` | The SMTP connection uses an anonymous relay and has no authenticated IMAP identity. |
+| `not_applicable` | The SMTP transaction did not accept the message. |
+
+The worker retries pending jobs after a restart and backs off on failures. It opens the recorded IMAP account, checks the chosen Sent folder for the Message-ID, and appends only when it finds no copy. The folder is recorded before the first APPEND attempt. The worker has no SMTP send path. SMTP and local storage cannot share a transaction. If the process stops after the SMTP server accepts DATA but before acceptance is saved locally, the staged job stays held and duplicate protection remains active. Check the provider logs before taking any action on a held result. Existing messages are outside the archive queue.
+
+`get_status` takes no arguments. The same read-only check is available from `GET /api/status` with an MCP OAuth bearer token. It reports the configured From address, SMTP login identity, connection and authentication results, and the selected Sent folder. A `ready` result confirms the folder can be opened read-only. APPEND permission and quota are confirmed by an actual archive operation. The check returns no message counts, contents, or passwords.
 
 ## Operations
 
 - **SMTP.** STARTTLS commonly uses port 587 and implicit TLS commonly uses port 465. The server verifies certificates and supports PLAIN, LOGIN, and CRAM-MD5 authentication. A trusted anonymous relay can use SMTP without TLS. If your provider requires an app password or a verified sender, configure those on the provider side.
+- **IMAP Sent archive.** IMAP uses certificate-verified implicit TLS with the existing SMTP username and password. It defaults to the SMTP hostname on port 993. Set `IMAP_HOST` and `IMAP_PORT` in the service environment if needed. The bridge discovers a unique selectable `\Sent` folder in the authenticated account. Set `IMAP_SENT_FOLDER` to the exact server mailbox name as shown by IMAP LIST to override discovery. For an IMAP4rev1 server, use its wire mailbox name for non-ASCII folders. Pending jobs can use rotated credentials for the original IMAP account. An account or endpoint change leaves old jobs pending until that endpoint and login are restored.
 - **Default limits.** 60 SMTP attempts per rolling minute, four concurrent SMTP connections, 12 MiB per MCP request, 8 MiB of decoded attachments per message, and 20 messages per batch. Change these under **Instance settings**. Individual messages can contain up to 100 recipients and 20 attachments. Base64 and JSON count toward the request limit.
 - **Authorization.** Access tokens last up to 15 minutes. Refresh tokens rotate and last up to 30 days. Grants expire after 90 days. Revoke a connection from **Connections** to invalidate its tokens immediately. The standardized `/oauth/revoke` endpoint is also available.
-- **Data and backups.** Keep `master.key` and `state.json` together. To capture a consistent backup, stop the app and back up the entire data volume. Protect the backup as a secret. SMTP settings are encrypted with AES-256-GCM, the admin password uses PBKDF2-SHA256, and OAuth secrets and tokens are stored as hashes. The server retains up to 500 recent SMTP outcomes for 30 days. It does not retain bodies, attachments, subjects, or recipient addresses.
+- **Data and backups.** Keep `master.key` and `state.json` together. To capture a consistent backup, stop the app and back up the entire data volume. Protect the backup as a secret. SMTP settings are encrypted with AES-256-GCM, the admin password uses PBKDF2-SHA256, and OAuth secrets and tokens are stored as hashes. The server retains up to 500 recent SMTP outcomes for 30 days. The archive queue stores encrypted MIME while jobs are staged, pending, or held for an uncertain SMTP outcome. Completed archives and definitively failed SMTP transactions release their MIME. The queue is capped at 128 MiB of encrypted payloads. When full, the bridge refuses new authenticated sends before starting SMTP.
 - **Upgrades.** Add `SETUP_KEY` to `.env` if you are upgrading from a version that generated a setup key. Run `git pull` and `docker compose up -d --build`. Keep the named volume and use one running instance per volume. If you change the public origin, reconnect your OAuth clients.
 - **Health.** `GET /healthz` returns 204 when the service is running. Use the dashboard's SMTP test to check credentials and reachability.
 
