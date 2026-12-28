@@ -191,16 +191,12 @@ func TestSentArchive(t *testing.T) {
 	if got := hit(handler, "GET", "/api/status", "", "", nil); got.Code != 401 {
 		t.Fatal("status endpoint allowed unauthenticated access")
 	}
-	for _, status := range []map[string]any{
-		call("get_status", "{}"),
-		mapBody(t, hit(handler, "GET", "/api/status", "", "", headers), 200),
-	} {
-		raw, _ := json.Marshal(status)
-		if status["sender"] != "alias@example.test" || status["smtp_login"] != fakeLogin ||
-			status["smtp"].(map[string]any)["status"] != "connected" || status["imap"].(map[string]any)["status"] != "connected" ||
-			status["sent_archive"].(map[string]any)["folder"] != fakeSentFolder || strings.Contains(string(raw), fakePassword) {
-			t.Fatalf("unexpected status: %s", raw)
-		}
+	status := mapBody(t, hit(handler, "GET", "/api/status", "", "", headers), 200)
+	raw, _ := json.Marshal(status)
+	if status["sender"] != "alias@example.test" || status["smtp_login"] != fakeLogin ||
+		status["smtp"].(map[string]any)["status"] != "connected" || status["imap"].(map[string]any)["status"] != "connected" ||
+		status["sent_archive"].(map[string]any)["folder"] != fakeSentFolder || strings.Contains(string(raw), fakePassword) {
+		t.Fatalf("unexpected status: %s", raw)
 	}
 	smtp.mu.Lock()
 	sentCount := len(smtp.messages)
@@ -212,11 +208,11 @@ func TestSentArchive(t *testing.T) {
 		t.Fatal("status performed a mail operation")
 	}
 	a.imap.Folder = fakeSentFolder
-	override := call("get_status", "{}")["sent_archive"].(map[string]any)
+	override := mapBody(t, hit(handler, "GET", "/api/status", "", "", headers), 200)["sent_archive"].(map[string]any)
 	imap.mu.Lock()
 	listCount := imap.lists
 	imap.mu.Unlock()
-	if override["status"] != "ready" || override["folder"] != fakeSentFolder || listCount != 2 {
+	if override["status"] != "ready" || override["folder"] != fakeSentFolder || listCount != 1 {
 		t.Fatal("explicit folder override did not bypass discovery")
 	}
 	a.imap.Folder = ""

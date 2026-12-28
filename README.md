@@ -165,7 +165,23 @@ Authenticated SMTP sends automatically archive one copy per accepted message, in
 
 The worker retries pending jobs after a restart and backs off on failures. It opens the recorded IMAP account, checks the chosen Sent folder for the Message-ID, and appends only when it finds no copy. The folder is recorded before the first APPEND attempt. The worker has no SMTP send path. SMTP and local storage cannot share a transaction. If the process stops after the SMTP server accepts DATA but before acceptance is saved locally, the staged job stays held and duplicate protection remains active. Check the provider logs before taking any action on a held result. Existing messages are outside the archive queue.
 
-`get_status` takes no arguments. The same read-only check is available from `GET /api/status` with an MCP OAuth bearer token. It reports the configured From address, SMTP login identity, connection and authentication results, and the selected Sent folder. A `ready` result confirms the folder can be opened read-only. APPEND permission and quota are confirmed by an actual archive operation. The check returns no message counts, contents, or passwords.
+`get_status` appears in the authenticated MCP `tools/list` response with `readOnlyHint: true`. Call it with no arguments using the same OAuth grant as the send tools. It checks the SMTP connection and authentication, then opens the Sent folder read-only over IMAP when archiving is enabled. The check sends no email and reads or changes no messages.
+
+```json
+{
+  "status": "ok",
+  "configured_sender": "sender@example.com",
+  "smtp_connected": true,
+  "imap_connected": true,
+  "sent_archive_enabled": true,
+  "sent_folder": "Sent",
+  "checked_at": "2026-12-29T12:00:00Z"
+}
+```
+
+`sent_archive_enabled` reflects the configuration. An anonymous SMTP relay has archiving disabled and skips IMAP. `imap_connected` indicates successful IMAP authentication. If the Sent folder cannot be opened, the check reports `failed` even when `imap_connected` is true. An unavailable SMTP configuration reports `unconfigured`. Both failure statuses include a sanitized `error` field. `sent_folder` is an empty string when the folder is unknown. APPEND permission and quota are confirmed by an actual archive operation.
+
+The OAuth-protected `GET /api/status` endpoint uses the same probes and retains its existing response format.
 
 ## Operations
 

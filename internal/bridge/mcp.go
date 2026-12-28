@@ -289,9 +289,13 @@ func (a *app) cancelMCP(grantID string, id json.RawMessage) {
 func (a *app) callTool(ctx context.Context, grantID string, p rpcParams, l limits) map[string]any {
 	if p.Name == "get_status" {
 		if len(p.Arguments) > 0 && (!rawObject(p.Arguments) || strictJSON(bytes.NewReader(p.Arguments), &struct{}{}) != nil) {
-			return toolResult(map[string]string{"error": "get_status accepts no arguments."}, true)
+			return map[string]any{
+				"content": []map[string]string{{"type": "text", "text": "get_status accepts no arguments."}},
+				"isError": true,
+			}
 		}
-		return toolResult(a.getStatus(ctx), false)
+		result := a.mcpStatus(ctx)
+		return toolResult(result, result.Status != "ok")
 	}
 	var data any
 	var failed bool
@@ -371,11 +375,21 @@ func toolDefinitions(l limits) []map[string]any {
 			"uid": schema{"type": "integer"}, "stage": schema{"type": "string"},
 		}, "status"),
 	}, "status", "accepted_recipients")
+	statusOutput := objectSchema(schema{
+		"status":               schema{"type": "string", "enum": []string{"ok", "failed", "unconfigured"}},
+		"configured_sender":    textSchema("The configured From address, or an empty string if unavailable."),
+		"smtp_connected":       schema{"type": "boolean", "description": "SMTP accepted the connection and authenticated if configured."},
+		"imap_connected":       schema{"type": "boolean", "description": "IMAP accepted the connection and authenticated."},
+		"sent_archive_enabled": schema{"type": "boolean", "description": "The configuration enables Sent archiving."},
+		"sent_folder":          textSchema("The configured or discovered Sent folder, or an empty string if unknown."),
+		"checked_at":           schema{"type": "string", "format": "date-time"},
+		"error":                textSchema("A sanitized explanation when the check fails."),
+	}, "status", "configured_sender", "smtp_connected", "imap_connected", "sent_archive_enabled", "sent_folder", "checked_at")
 	annotations := map[string]bool{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true}
 	return []map[string]any{
 		{"name": "get_status", "title": "Get mail connection status",
 			"description": "Check the configured sender, SMTP and IMAP connections, and Sent folder without sending mail or returning mailbox contents.",
-			"inputSchema": schema{"type": "object", "properties": schema{}, "additionalProperties": false},
+			"inputSchema": schema{"type": "object", "properties": schema{}, "additionalProperties": false}, "outputSchema": statusOutput,
 			"annotations": map[string]bool{"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true}},
 		{"name": "send_email", "title": "Send email", "description": "Send one email immediately via the configured SMTP provider. Reports SMTP acceptance and Sent archive status separately. SMTP acceptance does not confirm inbox delivery.", "inputSchema": message, "outputSchema": result, "annotations": annotations},
 		{"name": "send_batch_emails", "title": "Send a batch of emails", "description": "Send independent, personalized emails. Results are in input order. Review per-message status before retrying.", "inputSchema": objectSchema(schema{

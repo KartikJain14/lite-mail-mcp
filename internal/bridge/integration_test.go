@@ -363,6 +363,21 @@ func testSetupOAuthSendAndRevoke(t *testing.T, authMethod string, methods []stri
 	if len(list["tools"].([]any)) != 3 {
 		t.Fatal("wrong tools exposed")
 	}
+	var foundStatus bool
+	for _, entry := range list["tools"].([]any) {
+		tool := entry.(map[string]any)
+		if tool["name"] == "get_status" {
+			foundStatus = true
+			input := tool["inputSchema"].(map[string]any)
+			if tool["annotations"].(map[string]any)["readOnlyHint"] != true ||
+				len(input["properties"].(map[string]any)) != 0 || input["additionalProperties"] != false || tool["outputSchema"] == nil {
+				t.Fatal("get_status tool schema or annotation is missing")
+			}
+		}
+	}
+	if !foundStatus {
+		t.Fatal("get_status is missing from tools/list")
+	}
 
 	send := func(name, args string) map[string]any {
 		rpc := fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, name, args)
